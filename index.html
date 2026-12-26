@@ -645,6 +645,7 @@ const CAL = {"station":"ticon/la_coruna-830-esp-uhslc_fd","shiftMin":-7.8,"A":0.
 const K = {"coruna":[["M2",1.178,86.4],["N2",0.248,67.27],["S2",0.4127,116.59],["K2",0.1164,113.76],["2N2",0.0355,48.28],["S1",0.0048,48.82],["K1",0.0726,71.25],["P1",0.0234,60.95],["O1",0.0659,324.4],["Q1",0.0207,272.34],["M1",0.0024,307.37],["M4",0.0117,287.8],["MM",0.0024,222.21],["MF",0.0057,181.6],["SA",0.0414,245.12],["SSA",0.0234,83.94],["T2",0.022,108.59],["J1",0.0025,100.51],["L2",0.0267,101.12],["R2",0.0024,135.44],["2Q1",0.0041,222.14],["MSF",0.0034,113.7],["MSQM",0.0015,247.72],["EP2",0.0098,18.86],["M3",0.0092,318.64],["MU2",0.041,44.35],["MTM",0.0005,41.23],["NU2",0.0483,70.92],["LAMBDA2",0.0075,92.14],["MN4",0.0057,248.9],["MS4",0.0055,359.31],["MKS2",0.0023,30.12],["N4",0.0014,203.33],["M6",0.0016,141.84],["S4",0.0006,66.24],["OO1",0.0012,211.17],["S3",0.0009,120.09],["MA2",0.0087,22.15],["MB2",0.0052,36.01],["T3",0.0028,102.83],["R3",0.0031,288.99],["RHO1",0.0038,276.8],["SGM",0.004,54.33],["3L2",0.0052,261.43],["3N2",0.0007,306.94],["2SM2",0.0009,359.45],["2MS6",0.0019,213.67]],"brestSD":[["M2",2.0509,108.92],["N2",0.4169,90.56],["S2",0.7488,148.2],["K2",0.2136,145.8],["2N2",0.0569,72.68],["T2",0.0418,138.43],["L2",0.0639,102.88],["MU2",0.0857,104.94],["NU2",0.0778,86.54],["LAMBDA2",0.0263,75.69]]};          // constantes armónicas
 const U_BREST = 3.082;            // unidad de altura del coeficiente (comprobada con el SHOM)
 const URL_MG = 'https://servizos.meteogalicia.gal/mgrss/predicion/mareas/jsonMareas.action';
+const URL_MG_COPIA = 'mareas-oficiales.json';   // copia diaria que guarda GitHub junto a la app (misma web: sin bloqueos)
 const URL_TIEMPO = 'https://api.open-meteo.com/v1/forecast';
 const URL_MAR = 'https://marine-api.open-meteo.com/v1/marine';
 const VISTAS = ['mareas', 'semana', 'tiempo', 'luna'];
@@ -785,10 +786,7 @@ function consulta(o) {
 }
 function ddmmaaaa(d) { const p = partes(d); return String(p.d).padStart(2, '0') + '/' + String(p.m).padStart(2, '0') + '/' + p.y; }
 
-function cargarOficial() {
-  const hoy = new Date();
-  const url = URL_MG + '?' + consulta({ dataIni: ddmmaaaa(inicioDia(hoy, -1)), dataFin: ddmmaaaa(inicioDia(hoy, 8)), idPorto: LUGAR.idPortoMG });
-  return pedirJSON(url, 9000).then(function (j) {
+function leerTablaMG(j) {
     const out = [];
     (j.mareas || []).forEach(function (dia) {
       (dia.listaMareas || []).forEach(function (m) {
@@ -801,7 +799,14 @@ function cargarOficial() {
     });
     if (out.length < 12) throw new Error('tabla oficial incompleta');
     return out.sort(function (a, b) { return a.t - b.t; });
-  });
+}
+function cargarOficial() {
+  const hoy = new Date();
+  const directo = URL_MG + '?' + consulta({ dataIni: ddmmaaaa(inicioDia(hoy, -1)), dataFin: ddmmaaaa(inicioDia(hoy, 8)), idPorto: LUGAR.idPortoMG });
+  return pedirJSON(URL_MG_COPIA + '?v=' + clave(hoy), 8000).then(leerTablaMG).then(function (ev) {
+    if (ev[ev.length - 1].t < +inicioDia(hoy, 7)) throw new Error('copia antigua');
+    return ev;
+  }).catch(function () { return pedirJSON(directo, 9000).then(leerTablaMG); });
 }
 // Devuelve una promesa: true si hay tabla oficial al día
 function actualizarOficial(forzar) {
@@ -1145,10 +1150,17 @@ function pintarTiempo(ahora) {
     est.className = 'vivo';
   } else {
     $('t-cuerpo').hidden = false; $('t-vacio').hidden = true;
-    const t = Math.min(w.fT || Infinity, w.mT || Infinity), viejo = Date.now() - t > 3 * 3600e3;
-    est.textContent = app.cargandoTiempo ? 'Actualizando…' : w.enDirecto ? 'En directo · ' + hora(new Date(t))
+    const reciente = function (x) { return x && Date.now() - x < 30 * 60e3; };
+    const vivo = reciente(w.fT) || reciente(w.mT);
+    const t = vivo ? Math.max(w.fT || 0, w.mT || 0) : Math.max(w.fT || 0, w.mT || 0), viejo = Date.now() - t > 3 * 3600e3;
+    est.textContent = app.cargandoTiempo ? 'Actualizando…' : vivo ? 'En directo · ' + hora(new Date(t))
       : 'Sin conexión · datos ' + (viejo ? 'del ' + fechaCorta(new Date(t)) : 'de las ' + hora(new Date(t)));
-    est.className = 'vivo' + (w.enDirecto && !app.cargandoTiempo ? ' ok' : '');
+    est.className = 'vivo' + (vivo && !app.cargandoTiempo ? ' ok' : '');
+    if (!f) {
+      $('t-ico').innerHTML = '';
+      $('t-temp').textContent = '';
+      $('t-desc').textContent = 'El servicio del tiempo no responde ahora mismo. Se volverá a intentar solo.';
+    }
     const hoyK = clave(ahora), datos = [];
     if (f) {
       const ci = cielo(f.weather_code);
