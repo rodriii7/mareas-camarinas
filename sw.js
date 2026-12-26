@@ -1,6 +1,6 @@
 // Guarda la app en el teléfono para que abra aunque no haya cobertura.
 // Las mareas, la luna y el sol se calculan en el propio teléfono.
-const CACHE = 'mareas-camarinas-v3';
+const CACHE = 'mareas-camarinas-v4';
 const BASE = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', function (e) {

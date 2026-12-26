@@ -31,7 +31,11 @@
   --cielo:#081720;--nube:#8a9da6;--gota:#59ade4;--elev:none}}
 *{box-sizing:border-box;min-width:0}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%;-webkit-tap-highlight-color:transparent}
-body{margin:0;background:var(--fondo);color:var(--tinta);font:400 1.0625rem/1.45 "Inter",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;overflow-x:hidden}
+body{margin:0;background:var(--fondo);color:var(--tinta);font:400 1.0625rem/1.45 "Inter",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;overflow-x:hidden;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+/* Como en una app: al tocar un número no se selecciona ni sale el buscador del navegador.
+   El texto de «Sobre los datos» sí se puede seleccionar. */
+.hoja-in{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
 body.sin-scroll{overflow:hidden}
 p{margin:0}
 b,strong{font-weight:600}
@@ -886,10 +890,12 @@ function nombreLuna(ang, faseHoy) {
 const RUMBOS = ['norte', 'nordeste', 'este', 'sudeste', 'sur', 'suroeste', 'oeste', 'noroeste'];
 function rumbo(g) { const r = RUMBOS[Math.round((((g % 360) + 360) % 360) / 45) % 8]; return r === 'nordeste' ? 'nordeste (nordés)' : r; }
 function fuerzaViento(v) {
+  v = Math.round(v);   // la misma cifra que se muestra
   if (v < 6) return 'en calma'; if (v <= 20) return 'flojo'; if (v <= 40) return 'moderado';
   if (v <= 70) return 'fuerte'; if (v <= 120) return 'muy fuerte'; return 'huracanado';
 }
 function estadoMar(h) {
+  h = Math.round(h * 10) / 10;   // la misma cifra que se muestra
   if (h < 0.1) return 'mar en calma'; if (h < 0.5) return 'marejadilla'; if (h < 1.25) return 'marejada';
   if (h < 2.5) return 'fuerte marejada'; if (h < 4) return 'mar gruesa'; if (h < 6) return 'mar muy gruesa';
   if (h < 9) return 'mar arbolada'; return 'mar montañosa';
