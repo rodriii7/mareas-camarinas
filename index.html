@@ -632,6 +632,8 @@ var TidePredictor=(()=>{var G=Object.defineProperty;var Pe=Object.getOwnProperty
    - Mareas: tabla oficial de MeteoGalicia cuando se puede leer; si no,
      cálculo armónico propio (constantes de A Coruña, TICON-4) ajustado
      a la tabla oficial de la Ría de Camariñas.
+   - Alturas corregidas con la presión del aire (barómetro invertido):
+     con borrasca el mar sube y con anticiclón baja, ~1 cm por hPa.
    - Coeficiente: componente semidiurna de Brest (método del SHOM).
    - Luna y sol: Astronomy Engine.
    - Tiempo y olas en directo: Open-Meteo.
@@ -652,6 +654,10 @@ const URL_MG = 'https://servizos.meteogalicia.gal/mgrss/predicion/mareas/jsonMar
 const URL_MG_COPIA = 'mareas-oficiales.json';   // copia diaria que guarda GitHub junto a la app (misma web: sin bloqueos)
 const URL_TIEMPO = 'https://api.open-meteo.com/v1/forecast';
 const URL_MAR = 'https://marine-api.open-meteo.com/v1/marine';
+// Presión normal en Camariñas (hPa) de enero a diciembre: media 1991-2020 (ERA5).
+// Las tablas de marea ya cuentan con ella; solo se corrige lo que se aparte de lo normal.
+const PRESION_NORMAL = [1021.2, 1020.9, 1018.3, 1015.8, 1016.9, 1018.4, 1018.8, 1017.9, 1017.4, 1015.9, 1017.6, 1019.9];
+const M_POR_HPA = 0.0099;          // 1 hPa por debajo de lo normal ≈ 1 cm más de mar
 const VISTAS = ['mareas', 'semana', 'tiempo', 'luna'];
 
 const $ = function (id) { return document.getElementById(id); };
@@ -770,6 +776,47 @@ function nivelEn(t, ev) {
   }
   return nivelCalculado(t);
 }
+// Presión normal para una fecha: interpola entre los valores de mitad de cada mes
+function presionNormal(t) {
+  const d = new Date(t), dias = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  const x = d.getUTCMonth() + (d.getUTCDate() - 0.5) / dias - 0.5, i = Math.floor(x), f = x - i;
+  const a = PRESION_NORMAL[(i + 12) % 12], b = PRESION_NORMAL[(i + 13) % 12];
+  return a + (b - a) * f;
+}
+// Presión hora a hora de la previsión de Open-Meteo (horas de Galicia pasadas a fecha real)
+let presion = { clave: null, t: [], p: [] };
+function seriePresion() {
+  const w = app.tiempo, h = w && w.f && w.f.hourly;
+  if (!h || !Array.isArray(h.time) || !Array.isArray(h.pressure_msl)) return null;
+  if (presion.clave !== w.fT) {
+    const t = [], p = [];
+    h.time.forEach(function (s, i) {
+      const v = h.pressure_msl[i], m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(s);
+      if (!m || typeof v !== 'number' || !(v > 900 && v < 1100)) return;
+      const x = +enGalicia(+m[1], +m[2], +m[3], +m[4], +m[5]);
+      if (!t.length || x > t[t.length - 1]) { t.push(x); p.push(v); }   // la hora repetida del cambio de hora se salta
+    });
+    presion = { clave: w.fT, t: t, p: p };
+  }
+  return presion.t.length > 1 ? presion : null;
+}
+// Metros que la presión sube (+) o baja (−) el mar a esa hora respecto a la tabla.
+// Hoy y mañana se aplica entera; luego la previsión de presión acierta menos y se va
+// reduciendo hasta no aplicarse a partir del 4.º día. Sin datos de presión: 0 (tabla tal cual).
+function ajustePresion(t) {
+  const s = seriePresion();
+  if (!s || t < s.t[0] || t > s.t[s.t.length - 1]) return 0;
+  const antelacion = t - app.tiempo.fT;
+  const peso = limitar((96 * 3600e3 - antelacion) / (60 * 3600e3), 0, 1);
+  if (peso === 0) return 0;
+  let lo = 0, hi = s.t.length - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (s.t[m] <= t) lo = m; else hi = m; }
+  const p = s.p[lo] + (s.p[hi] - s.p[lo]) * (t - s.t[lo]) / (s.t[hi] - s.t[lo]);
+  return limitar(-M_POR_HPA * (p - presionNormal(t)) * peso, -0.6, 0.6);
+}
+// Altura que se enseña: la de la tabla (o el cálculo) más el efecto de la presión
+function alturaEn(t, ev) { return nivelEn(t, ev) + ajustePresion(t); }
+function alturaEv(e) { return e.h + ajustePresion(+e.t); }
 function tipoMarea(c) {
   if (c >= 95) return 'Marea viva grande';
   if (c >= 70) return 'Marea viva';
@@ -829,6 +876,7 @@ function urlTiempo() {
     latitude: LUGAR.lat, longitude: LUGAR.lon,
     current: 'temperature_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,is_day',
     daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max,wind_direction_10m_dominant',
+    hourly: 'pressure_msl',
     timezone: ZONA, wind_speed_unit: 'kmh', forecast_days: 8
   });
 }
@@ -843,7 +891,7 @@ function urlMar() {
 // Devuelve una promesa: true si llegaron datos nuevos
 function actualizarTiempo(forzar) {
   const c = leer('tiempo-v1') || {};
-  if (!forzar && c.fT && Date.now() - c.fT < 15 * 60e3) { app.tiempo = c; pintarSi('tiempo'); return Promise.resolve(true); }
+  if (!forzar && c.fT && Date.now() - c.fT < 15 * 60e3) { app.tiempo = c; pintarVista(); return Promise.resolve(true); }
   app.cargandoTiempo = true; pintarSi('tiempo');
   return Promise.all([
     pedirJSON(urlTiempo()).then(function (v) { return v; }, function () { return null; }),
@@ -856,7 +904,7 @@ function actualizarTiempo(forzar) {
     };
     if (r[0] || r[1]) guardar('tiempo-v1', n);
     app.tiempo = n; app.cargandoTiempo = false;
-    pintarSi('tiempo');
+    pintarVista();   // también las mareas: la presión nueva cambia las alturas
     return !!(r[0] || r[1]);
   });
 }
@@ -973,7 +1021,7 @@ function curva(o) {
   const id = 'g' + (++numGrafica), k = o.etiquetas ? escalaTexto() : 1;
   const pad = o.etiquetas ? { l: 8, r: 8, t: 40 * k, b: 30 * k } : { l: 4, r: 4, t: 6, b: 6 };
   const pts = [];
-  for (let t = d0; t <= d1; t += (o.etiquetas ? 10 : 20) * 60e3) pts.push([t, nivelEn(t, ev)]);
+  for (let t = d0; t <= d1; t += (o.etiquetas ? 10 : 20) * 60e3) pts.push([t, alturaEn(t, ev)]);
   const hs = pts.map(function (p) { return p[1]; });
   const lo = o.escala ? o.escala.min : Math.min.apply(null, hs), hi = o.escala ? o.escala.max : Math.max.apply(null, hs);
   const plotH = H - pad.t - pad.b, abajo = o.etiquetas ? 36 * k : 3, arriba = o.etiquetas ? 4 : 3;
@@ -1002,7 +1050,7 @@ function curva(o) {
   if (xA !== null) {
     s += '<path class="c-linea c-pasado" clip-path="url(#' + id + 'p)" d="' + linea + '"/>' +
       '<path class="c-linea" clip-path="url(#' + id + 'f)" d="' + linea + '"/>';
-    const y = Y(nivelEn(+o.ahora, ev)), lx = limitar(xA, 30 * k, W - 30 * k);
+    const y = Y(alturaEn(+o.ahora, ev)), lx = limitar(xA, 30 * k, W - 30 * k);
     s += '<line class="c-ahora" x1="' + xA.toFixed(1) + '" y1="' + y.toFixed(1) + '" x2="' + xA.toFixed(1) + '" y2="' + (H - 25 * k).toFixed(1) + '"/>' +
       '<circle class="c-ahora-pto" cx="' + xA.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="6"/>' +
       '<rect class="c-ahora-fondo" x="' + (lx - 28 * k).toFixed(1) + '" y="' + (H - 25 * k).toFixed(1) + '" width="' + (56 * k).toFixed(1) + '" height="' + (22 * k).toFixed(1) + '" rx="' + (11 * k).toFixed(1) + '"/>' +
@@ -1011,12 +1059,12 @@ function curva(o) {
     s += '<path class="c-linea" d="' + linea + '"/>';
   }
   ev.filter(function (e) { return e.t >= o.dia0 && e.t < o.dia1; }).forEach(function (e) {
-    const x = X(+e.t), y = Y(e.h);
+    const x = X(+e.t), y = Y(alturaEv(e));
     s += '<circle class="c-pto' + (e.alta ? '' : ' b') + '" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="' + (o.etiquetas ? 4 : 3) + '"/>';
     if (o.etiquetas) {
       const xt = limitar(x, 22 * k, W - 22 * k), y1 = e.alta ? y - 22 * k : y + 21 * k, y2 = e.alta ? y - 8 * k : y + 35 * k;
       s += '<text class="c-hora" x="' + xt.toFixed(1) + '" y="' + y1.toFixed(1) + '" text-anchor="middle">' + hora(e.t) + '</text>' +
-        '<text class="c-alt" x="' + xt.toFixed(1) + '" y="' + y2.toFixed(1) + '" text-anchor="middle">' + num(e.h) + '\u00a0m</text>';
+        '<text class="c-alt" x="' + xt.toFixed(1) + '" y="' + y2.toFixed(1) + '" text-anchor="middle">' + num(alturaEv(e)) + '\u00a0m</text>';
     }
   });
   return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" aria-hidden="true">' + s + '</svg>';
@@ -1072,11 +1120,11 @@ function pintarMareas(ahora) {
     $('m-sig').innerHTML = (sig.alta ? 'Pleamar' : 'Bajamar') + ' a las <b>' + hora(sig.t) + '</b>' +
       '<span class="falta">dentro de ' + duracion(sig.t - ahora) + '</span>';
   }
-  $('m-altura').innerHTML = num(nivelEn(+ahora, ev)) + '<small>&nbsp;m</small>';
+  $('m-altura').innerHTML = num(alturaEn(+ahora, ev)) + '<small>&nbsp;m</small>';
   const cc = $('m-curva'), delDia = ev.filter(function (e) { return e.t >= hoy0 && e.t < man0; });
   cc.innerHTML = curva({ ev: ev, dia0: hoy0, dia1: man0, W: ancho(cc, 280), H: Math.round(104 + 110 * escalaTexto()), etiquetas: true, ahora: ahora });
   cc.setAttribute('aria-label', 'Gráfica de la marea de hoy: ' + delDia.map(function (e) {
-    return (e.alta ? 'pleamar' : 'bajamar') + ' a las ' + hora(e.t) + ', ' + num(e.h) + ' metros';
+    return (e.alta ? 'pleamar' : 'bajamar') + ' a las ' + hora(e.t) + ', ' + num(alturaEv(e)) + ' metros';
   }).join('; ') + '.');
 
   $('m-lista').innerHTML = ev.filter(function (e) { return e.t >= hoy0 && e.t < man0; }).map(function (e) {
@@ -1085,7 +1133,7 @@ function pintarMareas(ahora) {
       '<span class="lm-ico">' + triangulo(e.alta) + '</span>' +
       '<span><span class="lm-tipo">' + (e.alta ? 'Pleamar' : 'Bajamar') + (prox ? '<span class="chip prox">Próxima</span>' : '') + '</span>' +
       '<span class="lm-sub">' + (e.alta ? 'marea alta' : 'marea baja') + (pasada ? ' · ya pasó' : '') + '</span></span>' +
-      '<span class="lm-dato"><span class="lm-hora">' + hora(e.t) + '</span><span class="lm-alt">' + num(e.h) + '&nbsp;m</span></span></li>';
+      '<span class="lm-dato"><span class="lm-hora">' + hora(e.t) + '</span><span class="lm-alt">' + num(alturaEv(e)) + '&nbsp;m</span></span></li>';
   }).join('');
 
   const altas = ev.filter(function (e) { return e.alta && e.t >= hoy0 && e.t < man0 && e.coef; });
@@ -1111,14 +1159,14 @@ function pintarSemana(ahora) {
   const ev = app.eventos, fases = fasesDesde(inicioDia(ahora), 6), dias = [];
   for (let i = 1; i <= 7; i++) dias.push([inicioDia(ahora, i), inicioDia(ahora, i + 1)]);
   const niveles = [];
-  dias.forEach(function (d) { for (let t = +d[0]; t <= +d[1]; t += 30 * 60e3) niveles.push(nivelEn(t, ev)); });
+  dias.forEach(function (d) { for (let t = +d[0]; t <= +d[1]; t += 30 * 60e3) niveles.push(alturaEn(t, ev)); });
   const escala = { min: Math.min.apply(null, niveles), max: Math.max.apply(null, niveles) };
   const cont = $('s-dias'), W = ancho(cont, 280) - 36 + 8;
   cont.innerHTML = dias.map(function (d, i) {
     const evd = ev.filter(function (e) { return e.t >= d[0] && e.t < d[1]; });
     const col = function (alta) {
       return evd.filter(function (e) { return e.alta === alta; }).map(function (e) {
-        return '<p class="m-val"><b>' + hora(e.t) + '</b>' + num(e.h) + '&nbsp;m</p>';
+        return '<p class="m-val"><b>' + hora(e.t) + '</b>' + num(alturaEv(e)) + '&nbsp;m</p>';
       }).join('') || '<p class="m-val">—</p>';
     };
     const coefs = evd.filter(function (e) { return e.alta && e.coef; }).map(function (e) { return e.coef; });
